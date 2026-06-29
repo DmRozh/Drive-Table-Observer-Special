@@ -1,0 +1,178 @@
+/**
+ * Налаштування скрипта 
+ */
+const CONFIG = {
+  // ID Google Таблиці 
+  SPREADSHEET_ID: 'YOUR_GOOGLE_SPREADSHEET_ID_HERE',
+  SHEET_NAME: '2026', 
+  HEADER_ROW: 7,
+  START_COL: 2, // Стовпець B
+  END_COL: 6,   // Стовпець F
+  PROPERTY_KEY: 'LAST_PROCESSED_ROW',
+  
+  MANUFACTURER_COL_INDEX: 0, 
+
+  // Список адрес для специфічної групи 
+  TARGET_GROUP_EMAILS: [
+    'manager1@example.com', 'manager2@example.com'
+  ],
+
+  // Загальний список адрес (замінено на заглушки)
+  GENERAL_EMAILS: [
+    'admin1@example.com', 'manager2@example.com'
+  ]
+};
+
+/**
+ * Головна функція для щотижневого моніторингу та відправки оновлень закупівлі
+ */
+function sendWeeklyProcurementUpdate() {
+  console.log("Запуск процесу...");
+  
+  const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const sheet = ss.getSheetByName(CONFIG.SHEET_NAME);
+  
+  if (!sheet) {
+    console.error(`Аркуш "${CONFIG.SHEET_NAME}" не знайдено.`);
+    return;
+  }
+
+  const scriptProperties = PropertiesService.getScriptProperties();
+  const actualLastRow = getActualLastRowInRange(sheet, "B:F");
+  
+  let lastProcessedRow = parseInt(scriptProperties.getProperty(CONFIG.PROPERTY_KEY));
+  if (isNaN(lastProcessedRow)) {
+    lastProcessedRow = CONFIG.HEADER_ROW;
+  }
+
+  if (actualLastRow <= lastProcessedRow) {
+    console.log("Нових записів немає.");
+    return;
+  }
+
+  const headerData = sheet.getRange(CONFIG.HEADER_ROW, CONFIG.START_COL, 1, 5).getValues()[0];
+  const numRows = actualLastRow - lastProcessedRow;
+  const rawData = sheet.getRange(lastProcessedRow + 1, CONFIG.START_COL, numRows, 5).getValues();
+  
+  // Фільтруємо повністю порожні рядки
+  const filteredData = rawData.filter(row => row.join("").trim() !== "");
+
+  if (filteredData.length === 0) {
+    console.log("Нові рядки порожні.");
+    scriptProperties.setProperty(CONFIG.PROPERTY_KEY, actualLastRow.toString());
+    return;
+  }
+
+  const targetGroupRows = [];
+  const generalRows = filteredData; 
+
+  // Перевірка на ключове слово групи 
+  filteredData.forEach(row => {
+    const manufacturer = String(row[CONFIG.MANUFACTURER_COL_INDEX]).toLowerCase();
+    if (manufacturer.includes("target_keyword")) {
+      targetGroupRows.push(row);
+    }
+  });
+
+  // Надсилаємо листи відповідним групам
+  if (targetGroupRows.length > 0) {
+    sendEmailToGroup(CONFIG.TARGET_GROUP_EMAILS.join(','), headerData, targetGroupRows, "Закупівлі за тиждень (Цільова група)");
+  }
+
+  if (generalRows.length > 0) {
+    sendEmailToGroup(CONFIG.GENERAL_EMAILS.join(','), headerData, generalRows, "Закупівлі за тиждень (Загальний список)");
+  }
+
+  // Оновлюємо збережений індекс останнього обробленого рядка
+  scriptProperties.setProperty(CONFIG.PROPERTY_KEY, actualLastRow.toString());
+  console.log("Процес завершено.");
+}
+
+/**
+ * Допоміжна функція для формування та відправки листа
+ */
+function sendEmailToGroup(recipients, headers, data, subject) {
+  const htmlTable = buildHtmlTable(headers, data);
+  const body = `
+    <div style="font-family: Arial, sans-serif; color: #333;">
+      <p>Добрий день, колеги.</p>
+      <p>Опубліковані такі закупівлі:</p>
+      ${htmlTable}
+      <br>
+      <p style="font-size: 12px; color: #555;">
+        <span style="color: blue;">*</span> - якщо вставити потрібний номер оголошення (наприклад, <em>ID-НОМЕР</em>) в посилання офіційного порталу закупівель, можна перейти безпосередньо до публікації.
+      </p>
+    </div>
+  `;
+
+  try {
+    MailApp.sendEmail({
+      to: recipients,
+      subject: subject,
+      htmlBody: body
+    });
+    console.log(`Лист "${subject}" надіслано успішно.`);
+  } catch (e) {
+    console.error(`Помилка відправки "${subject}": ` + e.message);
+  }
+}
+
+/**
+ * Генерація HTML-таблиці на основі масиву даних
+ */
+function buildHtmlTable(headers, rows) {
+  const tableStyle = 'style="border-collapse: collapse; width: 100%; border: 1px solid #444;"';
+  const headerStyle = 'style="border: 1px solid #444; padding: 10px; background-color: #f2f2f2; font-weight: bold; text-align: center; font-size: 13px;"';
+  const cellStyle = 'style="border: 1px solid #444; padding: 8px; font-size: 12px; text-align: center;"';
+
+  let html = `<table ${tableStyle}>`;
+  html += '<thead><tr>';
+  headers.forEach(h => { html += `<th ${headerStyle}>${h}</th>`; });
+  html += '</tr></thead><tbody>';
+
+  rows.forEach(row => {
+    html += '<tr>';
+    row.forEach((cell, index) => {
+      let val = cell;
+      if (cell instanceof Date) val = Utilities.formatDate(cell, "GMT+2", "dd.MM.yyyy");
+      if (typeof cell === 'number') val = cell.toLocaleString('uk-UA', {minimumFractionDigits: 2});
+      
+      let currentStyle = cellStyle;
+      // Для 4-го стовпця (індекс 3) вирівнювання робимо по лівому краю
+      if (index === 3) currentStyle = currentStyle.replace('text-align: center;', 'text-align: left;');
+      
+      html += `<td ${currentStyle}>${val}</td>`;
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table>';
+  return html;
+}
+
+/**
+ * Визначення реального останнього заповненого рядка в межах конкретного діапазону стовпців
+ */
+function getActualLastRowInRange(sheet, rangeString) {
+  const values = sheet.getRange(rangeString).getValues();
+  for (let i = values.length - 1; i >= 0; i--) {
+    if (values[i].join("").trim() !== "") return i + 1;
+  }
+  return CONFIG.HEADER_ROW;
+}
+
+/**
+ * Автоматичне налаштування щотижневого тригера
+ */
+function setupTrigger() {
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(t => ScriptApp.deleteTrigger(t));
+  
+  ScriptApp.newTrigger('sendWeeklyProcurementUpdate')
+    .timeBased()
+    .onWeekDay(ScriptApp.WeekDay.FRIDAY)
+    .atHour(17) // Запуск щоп'ятниці о 17:00
+    .nearMinute(0)
+    .create();
+    
+  console.log("Тригер активовано на щоп'ятниці 17:00.");
+}
